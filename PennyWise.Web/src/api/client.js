@@ -1,0 +1,129 @@
+/* =====================================================
+   FILE: src/PennyWise.Web/src/api/client.js
+   PURPOSE: Centralized API client for all backend requests.
+   ===================================================== */
+
+const API_URL = ''; // Proxy handles routing to localhost:5034
+
+function getToken() {
+  return localStorage.getItem('pw_token');
+}
+
+async function request(path, options = {}) {
+  const headers = {
+    'Content-Type': 'application/json',
+    ...(options.headers || {}),
+  };
+
+  const token = getToken();
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  const response = await fetch(`${API_URL}${path}`, {
+    ...options,
+    headers,
+  });
+
+  const data = await response.json().catch(() => ({}));
+
+  if (!response.ok) {
+    throw new Error(data.error || `Request failed (${response.status})`);
+  }
+
+  return data;
+}
+
+export const api = {
+  // AUTH
+  register: (fullNames, emailAddress, password) =>
+    request('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({ fullNames, emailAddress, password }),
+    }),
+  login: (emailAddress, password) =>
+    request('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ emailAddress, password }),
+    }),
+
+  // DASHBOARD & EXPENSES
+  getDashboard: (month) => {
+    const spaceId = localStorage.getItem('current_env') || 'personal';
+    return request(`/api/dashboard/summary?month=${month}&spaceId=${spaceId}`);
+  },
+  getCategories: () => request('/api/expenses/categories'),
+  createExpense: (data) => request('/api/expenses', { method: 'POST', body: JSON.stringify(data) }),
+  deleteExpense: (id) => request(`/api/expenses/${id}`, { method: 'DELETE' }),
+  createRecurringExpense: (data) => request('/api/expenses/recurring', { method: 'POST', body: JSON.stringify(data) }),
+
+  // INCOMES
+  getIncomeSources: () => request('/api/income-sources'),
+  createIncome: (data) => request('/api/income-sources', { method: 'POST', body: JSON.stringify(data) }),
+  createOneTimeIncome: (data) => request('/api/income-sources/one-time', { method: 'POST', body: JSON.stringify(data) }),
+  recordCash: (id, amount) => request(`/api/income-sources/${id}/receive`, { method: 'POST', body: JSON.stringify({ amount }) }),
+  deleteIncomeSource: (id) => request(`/api/income-sources/${id}`, { method: 'DELETE' }),
+
+  // BUDGETS
+  getBudgets: () => request('/api/budgets'),
+  createBudget: (data) => request('/api/budgets', { method: 'POST', body: JSON.stringify(data) }),
+  updateBudget: (id, amount) => request(`/api/budgets/${id}`, { method: 'PUT', body: JSON.stringify({ amount }) }),
+  deleteBudget: (id) => request(`/api/budgets/${id}`, { method: 'DELETE' }),
+
+  // SAVINGS
+  getSavings: () => {
+    const spaceId = localStorage.getItem('current_env') || 'personal';
+    return request(`/api/savings?spaceId=${spaceId}`);
+  },
+
+  createSavingsGoal: (data) => {
+    const spaceId = localStorage.getItem('current_env') || 'personal';
+    return request('/api/savings', { method: 'POST', body: JSON.stringify({ ...data, spaceId }) });
+  },
+  addToSavings: (id, amount) => request(`/api/savings/${id}/contribute`, { method: 'POST', body: JSON.stringify({ amount }) }),
+  deleteSavingsGoal: (id) => request(`/api/savings/${id}`, { method: 'DELETE' }),
+
+  // PROFILE & SETTINGS
+  getProfile: () => request('/api/users/profile'),
+  changePassword: (currentPassword, newPassword) => request('/api/users/password', { method: 'PUT', body: JSON.stringify({ currentPassword, newPassword }) }),
+  getCustomCategories: () => request('/api/users/categories'),
+  createCustomCategory: (name) => request('/api/users/categories', { method: 'POST', body: JSON.stringify({ categoryName: name }) }),
+  deleteCustomCategory: (id) => request(`/api/users/categories/${id}`, { method: 'DELETE' }),
+
+  completeOnboarding: (data) =>
+    request('/api/users/onboarding', {
+      method: 'PUT',
+      body: JSON.stringify(data)
+    }),
+
+  getSharedSpaces: () => request('/api/shared-spaces'),
+  createSharedSpace: (spaceName) => request('/api/shared-spaces', { method: 'POST', body: JSON.stringify({ spaceName }) }),
+
+  completeOnboarding: (data) =>
+    request('/api/users/onboarding', {
+      method: 'PUT',
+      body: JSON.stringify(data)
+    }),
+
+
+  sendSharedSpaceInvite: (id, inviteeEmail) => request(`/api/shared-spaces/${id}/invite`, { method: 'POST', body: JSON.stringify({ inviteeEmail }) }),
+
+  joinSharedSpace: (inviteToken) => request('/api/shared-spaces/join', { method: 'POST', body: JSON.stringify({ inviteToken }) }),
+
+  contributeToSpace: (spaceId, amount) => request(`/api/shared-spaces/${spaceId}/contribute`, { method: 'POST', body: JSON.stringify({ amount }) }),
+  createSharedExpense: (spaceId, data) => request(`/api/shared-spaces/${spaceId}/expense`, { method: 'POST', body: JSON.stringify(data) }),
+  getSharedCategories: () => request('/api/shared-spaces/categories'),
+
+  getSharedBudgets: (spaceId, month) => request(`/api/shared-spaces/${spaceId}/budgets?month=${month}`),
+  createSharedBudget: (spaceId, data) => request(`/api/shared-spaces/${spaceId}/budgets`, { method: 'POST', body: JSON.stringify(data) }),
+  deleteSharedBudget: (spaceId, budgetId) => request(`/api/shared-spaces/${spaceId}/budgets/${budgetId}`, { method: 'DELETE' }),
+
+};
+
+export function setToken(token) {
+  if (token) {
+    localStorage.setItem('pw_token', token);
+  } else {
+    localStorage.removeItem('pw_token');
+  }
+}
