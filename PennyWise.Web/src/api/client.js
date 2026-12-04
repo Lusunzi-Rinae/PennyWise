@@ -3,7 +3,7 @@
    PURPOSE: Centralized API client for all backend requests.
    ===================================================== */
 
-const API_URL = ''; // Proxy handles routing to localhost:5034
+const API_URL = import.meta.env.VITE_API_URL || ''; // Uses the backend URL when deployed, the local proxy when running locally
 
 function getToken() {
   return localStorage.getItem('pw_token');
