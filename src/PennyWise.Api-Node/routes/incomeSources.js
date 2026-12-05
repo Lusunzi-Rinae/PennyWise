@@ -1,11 +1,17 @@
+/* =====================================================
+   FILE: src/PennyWise.Api-Node/routes/incomeSources.js
+   PURPOSE: Handles Income Sources, One-Time Cash, and 
+            Recurring Income setup.
+   ===================================================== */
+
 const express = require('express');
 const { sql, getPool } = require('../db');
 const requireAuth = require('../middleware/requireAuth');
 
 const router = express.Router();
-router.use(requireAuth); // Every route in this file requires auth
+router.use(requireAuth);
 
-// POST /api/income-sources
+// POST /api/income-sources (Create a recurring source)
 router.post('/', async (req, res) => {
   try {
     const { sourceName, incomeType, expectedAmount, frequency } = req.body || {};
@@ -25,6 +31,16 @@ router.post('/', async (req, res) => {
       return res.status(400).json({ error: `frequency must be one of: ${validFreqs.join(', ')}` });
     }
 
+    // Calculate the next due date based on frequency
+    let nextDate = new Date();
+    if (frequency === 'Monthly') {
+      nextDate.setMonth(nextDate.getMonth() + 1);
+    } else if (frequency === 'Weekly') {
+      nextDate.setDate(nextDate.getDate() + 7);
+    } else if (frequency === 'Biweekly') {
+      nextDate.setDate(nextDate.getDate() + 14);
+    }
+
     const pool = await getPool();
     const result = await pool
       .request()
@@ -33,12 +49,13 @@ router.post('/', async (req, res) => {
       .input('incomeType', sql.NVarChar(20), incomeType)
       .input('expectedAmount', sql.Decimal(18, 2), expectedAmount ?? null)
       .input('frequency', sql.NVarChar(20), frequency)
+      .input('nextDueDate', sql.Date, nextDate.toISOString().split('T')[0])
       .query(`
         INSERT INTO dbo.IncomeSources
-          (UserID, SourceName, IncomeType, ExpectedAmount, Frequency, IsActive, CreatedAt, UpdatedAt)
+          (UserID, SourceName, IncomeType, ExpectedAmount, Frequency, NextDueDate, IsActive, CreatedAt, UpdatedAt)
         OUTPUT INSERTED.IncomeSourceID
         VALUES
-          (@userId, @sourceName, @incomeType, @expectedAmount, @frequency, 1, SYSUTCDATETIME(), SYSUTCDATETIME())
+          (@userId, @sourceName, @incomeType, @expectedAmount, @frequency, @nextDueDate, 1, SYSUTCDATETIME(), SYSUTCDATETIME())
       `);
 
     res.status(201).json({
@@ -51,29 +68,7 @@ router.post('/', async (req, res) => {
   }
 });
 
-// GET /api/income-sources
-router.get('/', async (req, res) => {
-  try {
-    const userId = req.user.userId;
-    const pool = await getPool();
-    const result = await pool
-      .request()
-      .input('userId', sql.UniqueIdentifier, userId)
-      .query(`
-        SELECT IncomeSourceID, SourceName, IncomeType, ExpectedAmount, Frequency, IsActive, CreatedAt
-        FROM dbo.IncomeSources
-        WHERE UserID = @userId
-        ORDER BY CreatedAt DESC
-      `);
-
-    res.json({ incomeSources: result.recordset });
-  } catch (err) {
-    console.error('List income sources error:', err);
-    res.status(500).json({ error: 'Failed to list income sources.' });
-  }
-});
-
-// GET /api/income-sources
+// GET /api/income-sources (Fetch all active sources)
 router.get('/', async (req, res) => {
   try {
     const userId = req.user.userId;
@@ -81,7 +76,7 @@ router.get('/', async (req, res) => {
     const result = await pool.request()
       .input('userId', sql.UniqueIdentifier, userId)
       .query(`
-        SELECT IncomeSourceID, SourceName, IncomeType, ExpectedAmount, Frequency
+        SELECT IncomeSourceID, SourceName, IncomeType, ExpectedAmount, Frequency, NextDueDate, IsActive, CreatedAt
         FROM dbo.IncomeSources
         WHERE UserID = @userId AND IsActive = 1
         ORDER BY CreatedAt DESC
@@ -118,20 +113,19 @@ router.delete('/:id', async (req, res) => {
   }
 });
 
-// POST /api/income-sources/:id/receive
+// POST /api/income-sources/:id/receive (Manual "Record Cash" button)
 router.post('/:id/receive', async (req, res) => {
   try {
     const userId = req.user.userId;
     const sourceId = req.params.id;
-    const { amount } = req.body; // Allow them to enter the exact amount they got
+    const { amount } = req.body;
 
     const pool = await getPool();
 
-    // Verify the source belongs to the user
     const sourceCheck = await pool.request()
       .input('id', sql.Int, sourceId)
       .input('userId', sql.UniqueIdentifier, userId)
-      .query('SELECT ExpectedAmount FROM dbo.IncomeSources WHERE IncomeSourceID = @id AND UserID = @userId');
+      .query('SELECT ExpectedAmount, Frequency FROM dbo.IncomeSources WHERE IncomeSourceID = @id AND UserID = @userId');
 
     if (sourceCheck.recordset.length === 0) {
       return res.status(404).json({ error: 'Income source not found.' });
@@ -141,7 +135,7 @@ router.post('/:id/receive', async (req, res) => {
     const periodStart = new Date(today.getFullYear(), today.getMonth(), 1).toISOString().split('T')[0];
     const periodEnd = new Date(today.getFullYear(), today.getMonth() + 1, 0).toISOString().split('T')[0];
 
-    // Insert into IncomeRecords
+    // 1. Insert into IncomeRecords
     await pool.request()
       .input('sourceId', sql.Int, sourceId)
       .input('periodStart', sql.Date, periodStart)
@@ -153,6 +147,17 @@ router.post('/:id/receive', async (req, res) => {
         INSERT INTO dbo.IncomeRecords (IncomeSourceID, PeriodStartDate, PeriodEndDate, ExpectedAmount, ActualAmount, Status, ReceivedDate, CreatedAt)
         VALUES (@sourceId, @periodStart, @periodEnd, @expected, @actual, 'Received', @receivedDate, SYSUTCDATETIME())
       `);
+
+    // 2. Advance the NextDueDate
+    let nextDate = new Date();
+    if (sourceCheck.recordset[0].Frequency === 'Monthly') nextDate.setMonth(nextDate.getMonth() + 1);
+    else if (sourceCheck.recordset[0].Frequency === 'Weekly') nextDate.setDate(nextDate.getDate() + 7);
+    else if (sourceCheck.recordset[0].Frequency === 'Biweekly') nextDate.setDate(nextDate.getDate() + 14);
+
+    await pool.request()
+      .input('sourceId', sql.Int, sourceId)
+      .input('nextDate', sql.Date, nextDate.toISOString().split('T')[0])
+      .query(`UPDATE dbo.IncomeSources SET NextDueDate = @nextDate WHERE IncomeSourceID = @sourceId`);
 
     res.json({ message: 'Cash recorded successfully.' });
   } catch (err) {
@@ -207,4 +212,40 @@ router.post('/one-time', async (req, res) => {
     res.status(500).json({ error: 'Failed to record one-time cash.' });
   }
 });
+
+/* =====================================================
+   FILE: src/PennyWise.Api-Node/routes/incomeSources.js
+   ADD THIS ROUTE AT THE BOTTOM
+   ===================================================== */
+
+// PUT /api/income-sources/:id/toggle
+router.put('/:id/toggle', async (req, res) => {
+  try {
+    const userId = req.user.userId;
+    const sourceId = req.params.id;
+    const pool = await getPool();
+
+    // 1. Get current status
+    const check = await pool.request()
+      .input('id', sql.Int, sourceId)
+      .input('userId', sql.UniqueIdentifier, userId)
+      .query('SELECT IsActive FROM dbo.IncomeSources WHERE IncomeSourceID = @id AND UserID = @userId');
+
+    if (check.recordset.length === 0) return res.status(404).json({ error: 'Not found.' });
+
+    const newStatus = check.recordset[0].IsActive ? 0 : 1;
+
+    // 2. Update status
+    await pool.request()
+      .input('id', sql.Int, sourceId)
+      .input('status', sql.Bit, newStatus)
+      .query('UPDATE dbo.IncomeSources SET IsActive = @status WHERE IncomeSourceID = @id');
+
+    res.json({ message: `Income ${newStatus ? 'resumed' : 'paused'}.`, isActive: newStatus });
+  } catch (err) {
+    console.error('Toggle income error:', err);
+    res.status(500).json({ error: 'Failed to toggle status.' });
+  }
+});
+
 module.exports = router;

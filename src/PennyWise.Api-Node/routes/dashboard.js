@@ -24,6 +24,42 @@ router.get('/summary', async (req, res) => {
     const monthStart = `${month}-01`;
     const pool = await getPool();
 
+    // --- AUTOMATE RECURRING INCOME ---
+    // 1. Find all active income sources where NextDueDate is today or in the past
+    const dueIncomes = await pool.request()
+      .input('userId', sql.UniqueIdentifier, userId)
+      .query(`
+        SELECT IncomeSourceID, ExpectedAmount, Frequency, NextDueDate 
+        FROM dbo.IncomeSources 
+        WHERE UserID = @userId AND IsActive = 1 AND NextDueDate <= CAST(GETDATE() AS DATE)
+      `);
+
+    // 2. For each due income, record the cash and advance the date
+    for (const inc of dueIncomes.recordset) {
+      // Record the actual cash
+      await pool.request()
+        .input('sourceId', sql.Int, inc.IncomeSourceID)
+        .input('amount', sql.Decimal(18, 2), inc.ExpectedAmount)
+        .input('date', sql.Date, new Date().toISOString().split('T')[0])
+        .query(`
+            INSERT INTO dbo.IncomeRecords (IncomeSourceID, PeriodStartDate, PeriodEndDate, ExpectedAmount, ActualAmount, Status, ReceivedDate)
+            VALUES (@sourceId, CAST(GETDATE() AS DATE), CAST(GETDATE() AS DATE), @amount, @amount, 'Received', @date)
+          `);
+
+      // Calculate the new NextDueDate
+      let nextDate = new Date(inc.NextDueDate);
+      if (inc.Frequency === 'Monthly') nextDate.setMonth(nextDate.getMonth() + 1);
+      else if (inc.Frequency === 'Weekly') nextDate.setDate(nextDate.getDate() + 7);
+      else if (inc.Frequency === 'Biweekly') nextDate.setDate(nextDate.getDate() + 14);
+      else nextDate.setFullYear(nextDate.getFullYear() + 1); // Fallback
+
+      // Update the source with the new date
+      await pool.request()
+        .input('sourceId', sql.Int, inc.IncomeSourceID)
+        .input('nextDate', sql.Date, nextDate.toISOString().split('T')[0])
+        .query(`UPDATE dbo.IncomeSources SET NextDueDate = @nextDate WHERE IncomeSourceID = @sourceId`);
+    }
+
     // =====================================================
     // SHARED SPACE LOGIC
     // =====================================================

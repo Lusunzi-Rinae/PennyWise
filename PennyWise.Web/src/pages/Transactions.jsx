@@ -11,59 +11,84 @@ export default function Transactions() {
     const [categories, setCategories] = useState([]);
     const [formData, setFormData] = useState({ description: '', amount: '', categoryId: '', frequency: 'One-Time' });
 
-    const isShared = localStorage.getItem('current_env') !== 'personal';
-    const spaceId = localStorage.getItem('current_env');
+    // Force a fallback to 'personal' if localStorage is empty
+    const currentEnv = localStorage.getItem('current_env') || 'personal';
+    const isShared = currentEnv !== 'personal';
+    const spaceId = currentEnv;
     const currentMonth = new Date().toISOString().slice(0, 7);
 
-    function loadData() {
-        const promises = [api.getDashboard(currentMonth)];
-        if (isShared) {
-            promises.push(api.getSharedCategories());
-        } else {
-            promises.push(api.getCategories());
+    useEffect(() => {
+        let isMounted = true;
+
+        async function loadData() {
+            try {
+                // 1. Fetch Dashboard
+                const dashboardPromise = api.getDashboard(currentMonth);
+
+                // 2. Fetch Categories based on mode
+                const categoriesPromise = isShared
+                    ? api.getSharedCategories()
+                    : api.getCategories();
+
+                const [dashboardData, categoryData] = await Promise.all([dashboardPromise, categoriesPromise]);
+
+                if (!isMounted) return;
+
+                setData(dashboardData);
+                const fetchedCategories = categoryData.categories || [];
+                setCategories(fetchedCategories);
+
+                // Auto-select the first category if one isn't selected
+                if (fetchedCategories.length > 0 && !formData.categoryId) {
+                    const firstId = fetchedCategories[0].ExpenseCategoryID || fetchedCategories[0].SharedExpenseCategoryID;
+                    setFormData(prev => ({ ...prev, categoryId: firstId }));
+                }
+            } catch (err) {
+                console.error("Transaction load error:", err);
+                if (isMounted) setData({ recentTransactions: [] });
+            }
         }
 
-        Promise.all(promises).then(([d, c]) => {
-            setData(d);
-            setCategories(c.categories || c);
-            if ((c.categories || c).length > 0 && !formData.categoryId) {
-                setFormData(p => ({ ...p, categoryId: (c.categories || c)[0].SharedExpenseCategoryID || (c.categories || c)[0].ExpenseCategoryID }));
-            }
-        });
-    }
-
-    useEffect(() => {
-        setData(null); // Force loading state to prevent old data carry-over
         loadData();
-    }, [isShared, currentMonth]);
+        return () => { isMounted = false; };
+    }, [currentEnv, currentMonth]);
 
     async function handleSubmit(e) {
         e.preventDefault();
-        if (isShared) {
-            await api.createSharedExpense(spaceId, {
-                description: formData.description, amount: Number(formData.amount),
-                categoryId: Number(formData.categoryId), frequency: formData.frequency
-            });
-        } else {
-            if (formData.frequency === 'One-Time') {
-                await api.createExpense({
+        try {
+            if (isShared) {
+                await api.createSharedExpense(spaceId, {
                     description: formData.description, amount: Number(formData.amount),
-                    expenseCategoryId: Number(formData.categoryId), expenseDate: new Date().toISOString().split('T')[0]
+                    categoryId: Number(formData.categoryId), frequency: formData.frequency
                 });
             } else {
-                await api.createRecurringExpense({
-                    expenseName: formData.description, amount: Number(formData.amount),
-                    expenseCategoryId: Number(formData.categoryId), frequency: formData.frequency
-                });
+                if (formData.frequency === 'One-Time') {
+                    await api.createExpense({
+                        description: formData.description, amount: Number(formData.amount),
+                        expenseCategoryId: Number(formData.categoryId), expenseDate: new Date().toISOString().split('T')[0]
+                    });
+                } else {
+                    await api.createRecurringExpense({
+                        expenseName: formData.description, amount: Number(formData.amount),
+                        expenseCategoryId: Number(formData.categoryId), frequency: formData.frequency
+                    });
+                }
             }
+            setFormData(p => ({ ...p, description: '', amount: '' }));
+            window.location.reload(); // Refresh to show the new transaction
+        } catch (err) {
+            alert("Failed to save: " + err.message);
         }
-        setFormData(p => ({ ...p, description: '', amount: '' }));
-        loadData();
     }
 
     async function handleDelete(id) {
-        if (!window.confirm("Delete?")) return;
-        await api.deleteExpense(id); loadData();
+        if (!window.confirm("Delete this transaction?")) return;
+        try {
+            await api.deleteExpense(id);
+            window.location.reload();
+        } catch (err) {
+            alert(err.message);
+        }
     }
 
     if (!data) return <p style={{ padding: 40 }}>Loading...</p>;
@@ -85,19 +110,26 @@ export default function Transactions() {
                     </div>
                     <div style={{ flex: '1 1 150px' }}>
                         <label style={{ display: 'block', fontSize: 12, color: '#666', marginBottom: 4 }}>Category</label>
-                        <select value={formData.categoryId} onChange={(e) => setFormData({ ...formData, categoryId: e.target.value })} style={{ width: '100%', padding: 10, border: '1px solid #ccc', borderRadius: 6 }}>
-                            {categories.map((c) => <option key={c.SharedExpenseCategoryID || c.ExpenseCategoryID} value={c.SharedExpenseCategoryID || c.ExpenseCategoryID}>{c.CategoryName}</option>)}
+                        <select required value={formData.categoryId} onChange={(e) => setFormData({ ...formData, categoryId: e.target.value })} style={{ width: '100%', padding: 10, border: '1px solid #ccc', borderRadius: 6 }}>
+                            {/* Safety fallback if categories are still loading or empty */}
+                            {categories.length === 0 && <option value="">No categories found</option>}
+
+                            {categories.map((c) => (
+                                <option key={c.ExpenseCategoryID || c.SharedExpenseCategoryID} value={c.ExpenseCategoryID || c.SharedExpenseCategoryID}>
+                                    {c.CategoryName}
+                                </option>
+                            ))}
                         </select>
                     </div>
-
                     <div style={{ flex: '0 0 130px' }}>
                         <label style={{ display: 'block', fontSize: 12, color: '#666', marginBottom: 4 }}>Type</label>
                         <select value={formData.frequency} onChange={(e) => setFormData({ ...formData, frequency: e.target.value })} style={{ width: '100%', padding: 10, border: '1px solid #ccc', borderRadius: 6 }}>
                             <option value="One-Time">One-Time</option>
+                            <option value="Weekly">Weekly</option>
+                            <option value="Biweekly">Biweekly</option>
                             <option value="Monthly">Monthly</option>
                         </select>
                     </div>
-
                     <button type="submit" style={{ padding: '10px 20px', background: isShared ? '#2563eb' : '#dc2626', color: 'white', border: 'none', borderRadius: 6, height: 42 }}>Add</button>
                 </form>
             </div>
@@ -116,7 +148,7 @@ export default function Transactions() {
                         </tr>
                     </thead>
                     <tbody>
-                        {data.recentTransactions.map((tx) => (
+                        {data.recentTransactions && data.recentTransactions.map((tx) => (
                             <tr key={tx.ExpenseTransactionID} style={{ borderBottom: '1px solid #f5f5f5' }}>
                                 <td style={{ padding: 10, fontSize: 14 }}>{tx.ExpenseDate.slice(0, 10)}</td>
                                 <td style={{ padding: 10, fontSize: 14 }}>{tx.Description}</td>

@@ -3,7 +3,7 @@
    PURPOSE: Centralized API client for all backend requests.
    ===================================================== */
 
-const API_URL = import.meta.env.VITE_API_URL || ''; // Uses the backend URL when deployed, the local proxy when running locally
+const API_URL = import.meta.env.VITE_API_URL || '';
 
 function getToken() {
   return localStorage.getItem('pw_token');
@@ -36,16 +36,8 @@ async function request(path, options = {}) {
 
 export const api = {
   // AUTH
-  register: (fullNames, emailAddress, password) =>
-    request('/api/auth/register', {
-      method: 'POST',
-      body: JSON.stringify({ fullNames, emailAddress, password }),
-    }),
-  login: (emailAddress, password) =>
-    request('/api/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({ emailAddress, password }),
-    }),
+  register: (fullNames, emailAddress, password) => request('/api/auth/register', { method: 'POST', body: JSON.stringify({ fullNames, emailAddress, password }) }),
+  login: (emailAddress, password) => request('/api/auth/login', { method: 'POST', body: JSON.stringify({ emailAddress, password }) }),
 
   // DASHBOARD & EXPENSES
   getDashboard: (month) => {
@@ -63,6 +55,7 @@ export const api = {
   createOneTimeIncome: (data) => request('/api/income-sources/one-time', { method: 'POST', body: JSON.stringify(data) }),
   recordCash: (id, amount) => request(`/api/income-sources/${id}/receive`, { method: 'POST', body: JSON.stringify({ amount }) }),
   deleteIncomeSource: (id) => request(`/api/income-sources/${id}`, { method: 'DELETE' }),
+  toggleIncomeStatus: (id) => request(`/api/income-sources/${id}/toggle`, { method: 'PUT' }),
 
   // BUDGETS
   getBudgets: () => request('/api/budgets'),
@@ -75,7 +68,6 @@ export const api = {
     const spaceId = localStorage.getItem('current_env') || 'personal';
     return request(`/api/savings?spaceId=${spaceId}`);
   },
-
   createSavingsGoal: (data) => {
     const spaceId = localStorage.getItem('current_env') || 'personal';
     return request('/api/savings', { method: 'POST', body: JSON.stringify({ ...data, spaceId }) });
@@ -89,35 +81,27 @@ export const api = {
   getCustomCategories: () => request('/api/users/categories'),
   createCustomCategory: (name) => request('/api/users/categories', { method: 'POST', body: JSON.stringify({ categoryName: name }) }),
   deleteCustomCategory: (id) => request(`/api/users/categories/${id}`, { method: 'DELETE' }),
+  completeOnboarding: (data) => request('/api/users/onboarding', { method: 'PUT', body: JSON.stringify(data) }),
 
-  completeOnboarding: (data) =>
-    request('/api/users/onboarding', {
-      method: 'PUT',
-      body: JSON.stringify(data)
-    }),
-
+  // SHARED SPACES
   getSharedSpaces: () => request('/api/shared-spaces'),
   createSharedSpace: (spaceName) => request('/api/shared-spaces', { method: 'POST', body: JSON.stringify({ spaceName }) }),
-
-  completeOnboarding: (data) =>
-    request('/api/users/onboarding', {
-      method: 'PUT',
-      body: JSON.stringify(data)
-    }),
-
-
   sendSharedSpaceInvite: (id, inviteeEmail) => request(`/api/shared-spaces/${id}/invite`, { method: 'POST', body: JSON.stringify({ inviteeEmail }) }),
-
   joinSharedSpace: (inviteToken) => request('/api/shared-spaces/join', { method: 'POST', body: JSON.stringify({ inviteToken }) }),
-
   contributeToSpace: (spaceId, amount) => request(`/api/shared-spaces/${spaceId}/contribute`, { method: 'POST', body: JSON.stringify({ amount }) }),
   createSharedExpense: (spaceId, data) => request(`/api/shared-spaces/${spaceId}/expense`, { method: 'POST', body: JSON.stringify(data) }),
-  getSharedCategories: () => request('/api/shared-spaces/categories'),
+
+  getSharedCategories: () => {
+    const spaceId = localStorage.getItem('current_env');
+    if (!spaceId || spaceId === 'personal') {
+      return Promise.resolve({ categories: [] });
+    }
+    return request(`/api/shared-spaces/categories?spaceId=${spaceId}`);
+  },
 
   getSharedBudgets: (spaceId, month) => request(`/api/shared-spaces/${spaceId}/budgets?month=${month}`),
   createSharedBudget: (spaceId, data) => request(`/api/shared-spaces/${spaceId}/budgets`, { method: 'POST', body: JSON.stringify(data) }),
   deleteSharedBudget: (spaceId, budgetId) => request(`/api/shared-spaces/${spaceId}/budgets/${budgetId}`, { method: 'DELETE' }),
-
 };
 
 export function setToken(token) {
