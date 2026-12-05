@@ -7,6 +7,7 @@ import { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { api, setToken } from '../api/client';
 import { Wallet, ShieldCheck, TrendingUp } from 'lucide-react';
+import { useState, useEffect } from 'react';
 
 export default function Login() {
     const [email, setEmail] = useState('node@pennywise.dev');
@@ -32,6 +33,11 @@ export default function Login() {
             setLoading(false);
         }
     }
+
+    useEffect(() => {
+        // Wake up the backend server and database when the login page loads
+        fetch(`${import.meta.env.VITE_API_URL || ''}/health`).catch(() => { });
+    }, []);
 
     return (
         <div style={{ display: 'flex', minHeight: '100vh', background: '#f4f6f8' }}>
