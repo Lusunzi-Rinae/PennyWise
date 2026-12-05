@@ -18,6 +18,7 @@ import Income from './pages/Income';
 import Profile from './pages/Profile';
 import SharedSpaces from './pages/SharedSpaces';
 import Insights from './pages/Insights';
+import { useEffect } from 'react';
 
 // A simple wrapper to protect routes and apply the Sidebar layout
 function ProtectedLayout({ children }) {
@@ -27,6 +28,13 @@ function ProtectedLayout({ children }) {
 }
 
 function App() {
+
+  useEffect(() => {
+    // Wake up the Azure backend as soon as the app loads
+    const apiUrl = import.meta.env.VITE_API_URL || '';
+    fetch(`${apiUrl}/health`).catch(() => { });
+  }, []);
+  
   return (
     <BrowserRouter>
       <Routes>

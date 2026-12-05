@@ -40,7 +40,7 @@ export default function Dashboard() {
         } catch (err) { alert(err.message); }
     }
 
-    if (!data) return <p style={{ padding: 40 }}>Loading...</p>;
+    if (!data) return <p style={{ padding: 40 }}>Waking up server... This may take 30 seconds on the first load</p>;
 
     const isPositive = data.estimatedAvailableFunds >= 0;
 
