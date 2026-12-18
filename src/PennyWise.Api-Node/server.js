@@ -9,6 +9,8 @@ const budgetsRoutes = require('./routes/budgets');
 const savingsRoutes = require('./routes/savings');
 const usersRoutes = require('./routes/users');
 const sharedSpacesRoutes = require('./routes/sharedSpaces');
+const { startCleanupJob } = require('./utils/cleanup');
+const reportsRoutes = require('./routes/reports');
 
 const app = express();
 
@@ -17,6 +19,7 @@ app.use(express.json());
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/users', usersRoutes);
 app.use('/api/shared-spaces', sharedSpacesRoutes);
+app.use('/api/reports', reportsRoutes);
 
 
 
@@ -42,6 +45,7 @@ app.use('/api/expenses', expensesRoutes);
 app.use('/api/budgets', budgetsRoutes);
 app.use('/api/savings', savingsRoutes);
 const PORT = process.env.PORT || 5034;
+startCleanupJob();
 const server = app.listen(PORT, () => {
   console.log(`PennyWise API (Node) listening on http://localhost:${PORT}`);
 });

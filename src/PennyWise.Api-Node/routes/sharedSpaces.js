@@ -1,114 +1,256 @@
 /* =====================================================
-   FILE: src/PennyWise.Api-Node/routes/expenses.js
-   PURPOSE: Personal Expenses & Categories.
+   FILE: src/PennyWise.Api-Node/routes/sharedSpaces.js
+   PURPOSE: Handles shared spaces, invitations, categories, 
+            and expenses.
    ===================================================== */
 
 const express = require('express');
 const { sql, getPool } = require('../db');
 const requireAuth = require('../middleware/requireAuth');
+const { sendEmail } = require('../utils/email');
 
 const router = express.Router();
 router.use(requireAuth);
 
-// --- MUST BE AT THE TOP ---
-// GET /api/expenses/categories
-router.get('/categories', async (req, res) => {
+// 1. GET ALL SPACES
+router.get('/', async (req, res) => {
     try {
+        const userId = req.user.userId;
         const pool = await getPool();
-        const result = await pool.request().query(`
-      SELECT ExpenseCategoryID, CategoryName 
-      FROM dbo.ExpenseCategories 
-      WHERE UserID IS NULL 
-      ORDER BY CategoryName
-    `);
-        res.json({ categories: result.recordset });
+        const result = await pool.request()
+            .input('userId', sql.UniqueIdentifier, userId)
+            .query(`
+                SELECT s.SharedSpaceID, s.SpaceName, s.CreatedAt, m.MembershipStatus
+                FROM dbo.SharedSpaces s
+                JOIN dbo.SharedSpaceMembers m ON m.SharedSpaceID = s.SharedSpaceID
+                WHERE m.UserID = @userId AND m.MembershipStatus = 'Active'
+                ORDER BY s.CreatedAt DESC
+            `);
+        res.json({ spaces: result.recordset });
     } catch (err) {
-        console.error('Fetch categories error:', err);
-        res.status(500).json({ error: 'Failed to load categories.' });
+        console.error('Fetch spaces error:', err);
+        res.status(500).json({ error: 'Failed to fetch spaces.' });
     }
 });
 
-// POST /api/expenses
+// 2. CREATE A SPACE
 router.post('/', async (req, res) => {
     try {
-        const { description, amount, expenseCategoryId, expenseDate } = req.body || {};
         const userId = req.user.userId;
+        const { spaceName } = req.body;
 
-        if (!description || !amount || !expenseCategoryId || !expenseDate) {
-            return res.status(400).json({ error: 'Missing fields.' });
-        }
+        if (!spaceName) return res.status(400).json({ error: 'Space name is required.' });
 
         const pool = await getPool();
-        const result = await pool
-            .request()
+        const spaceResult = await pool.request()
             .input('userId', sql.UniqueIdentifier, userId)
-            .input('catId', sql.Int, expenseCategoryId)
-            .input('description', sql.NVarChar(200), description.trim())
-            .input('amount', sql.Decimal(18, 2), amount)
-            .input('expenseDate', sql.Date, expenseDate)
+            .input('name', sql.NVarChar(120), spaceName.trim())
             .query(`
-        INSERT INTO dbo.ExpenseTransactions
-          (UserID, ExpenseCategoryID, Description, Amount, ExpenseDate, CreatedAt, UpdatedAt)
-        OUTPUT INSERTED.ExpenseTransactionID
-        VALUES
-          (@userId, @catId, @description, @amount, @expenseDate, SYSUTCDATETIME(), SYSUTCDATETIME())
-      `);
+                INSERT INTO dbo.SharedSpaces (SpaceName, CreatedByUserID, IsActive, CreatedAt)
+                OUTPUT INSERTED.SharedSpaceID
+                VALUES (@name, @userId, 1, SYSUTCDATETIME())
+            `);
 
-        res.status(201).json({ message: 'Expense recorded.', expenseTransactionId: result.recordset[0].ExpenseTransactionID });
+        const newSpaceId = spaceResult.recordset[0].SharedSpaceID;
+
+        // Add creator as member
+        await pool.request()
+            .input('spaceId', sql.Int, newSpaceId)
+            .input('userId', sql.UniqueIdentifier, userId)
+            .query(`
+                INSERT INTO dbo.SharedSpaceMembers (SharedSpaceID, UserID, MembershipStatus, JoinedAt)
+                VALUES (@spaceId, @userId, 'Active', SYSUTCDATETIME())
+            `);
+
+        // Add default categories
+        await pool.request()
+            .input('spaceId', sql.Int, newSpaceId)
+            .query(`
+                INSERT INTO dbo.SharedExpenseCategories (SharedSpaceID, CategoryName)
+                SELECT @spaceId, c.CategoryName
+                FROM (VALUES 
+                    ('Housing'), ('Groceries'), ('Transport'), ('Utilities'), 
+                    ('Healthcare'), ('Entertainment'), ('Clothing'), ('Subscriptions'), 
+                    ('Insurance'), ('Personal Care'), ('Other')
+                ) AS c(CategoryName)
+            `);
+
+        res.status(201).json({ message: 'Space created.', spaceId: newSpaceId });
     } catch (err) {
-        console.error('Create expense error:', err);
-        res.status(500).json({ error: 'Failed to record expense.' });
+        console.error('Create space error:', err);
+        res.status(500).json({ error: 'Failed to create space.' });
     }
 });
 
-// POST /api/expenses/recurring
-router.post('/recurring', async (req, res) => {
+// 3. INVITE BY EMAIL
+router.post('/:id/invite', async (req, res) => {
     try {
         const userId = req.user.userId;
-        const { expenseName, amount, expenseCategoryId, frequency } = req.body;
+        const spaceId = req.params.id;
+        const { inviteeEmail } = req.body;
+
+        if (!inviteeEmail) return res.status(400).json({ error: 'Email is required.' });
+
         const pool = await getPool();
-        const today = new Date().toISOString().split('T')[0];
+        const spaceCheck = await pool.request()
+            .input('spaceId', sql.Int, spaceId)
+            .input('userId', sql.UniqueIdentifier, userId)
+            .query(`SELECT SpaceName FROM dbo.SharedSpaces WHERE SharedSpaceID = @spaceId AND CreatedByUserID = @userId`);
+
+        const spaceName = spaceCheck.recordset[0]?.SpaceName || 'a Shared Space';
+
+        const inviteToken = Math.random().toString(36).substring(2, 10).toUpperCase();
 
         await pool.request()
-            .input('userId', sql.UniqueIdentifier, userId)
-            .input('catId', sql.Int, expenseCategoryId)
-            .input('name', sql.NVarChar(120), expenseName.trim())
-            .input('amount', sql.Decimal(18, 2), amount)
-            .input('freq', sql.NVarChar(20), frequency)
-            .input('startDate', sql.Date, today)
-            .input('nextDueDate', sql.Date, today)
+            .input('spaceId', sql.Int, spaceId)
+            .input('inviterId', sql.UniqueIdentifier, userId)
+            .input('email', sql.NVarChar(320), inviteeEmail)
+            .input('token', sql.NVarChar(50), inviteToken)
             .query(`
-        INSERT INTO dbo.RecurringExpenses 
-          (UserID, ExpenseCategoryID, ExpenseName, ExpectedAmount, Frequency, StartDate, NextDueDate, IsActive, CreatedAt, UpdatedAt)
-        VALUES 
-          (@userId, @catId, @name, @amount, @freq, @startDate, @nextDueDate, 1, SYSUTCDATETIME(), SYSUTCDATETIME())
-      `);
+                INSERT INTO dbo.SharedSpaceInvitations 
+                (SharedSpaceID, InvitedByUserID, InviteeEmail, InvitationToken, ExpiresAt, CreatedAt)
+                VALUES (@spaceId, @inviterId, @email, @token, DATEADD(DAY, 7, SYSUTCDATETIME()), SYSUTCDATETIME())
+            `);
 
-        res.status(201).json({ message: 'Recurring expense created.' });
+        const htmlContent = `
+            <h2>You've been invited to join ${spaceName} on PennyWise!</h2>
+            <p>Use the code below to join the household:</p>
+            <h1 style="background: #f0fdf4; padding: 10px; display: inline-block; border-radius: 8px; letter-spacing: 2px;">${inviteToken}</h1>
+        `;
+
+        await sendEmail(inviteeEmail, `Invitation to join ${spaceName}`, htmlContent);
+        res.json({ message: 'Invite sent successfully!' });
     } catch (err) {
-        console.error('Create recurring error:', err);
-        res.status(500).json({ error: 'Failed to create recurring expense.' });
+        console.error('Invite error:', err);
+        res.status(500).json({ error: 'Failed to send invite.' });
     }
 });
 
-// DELETE /api/expenses/:id
-router.delete('/:id', async (req, res) => {
+// 4. JOIN A SPACE
+router.post('/join', async (req, res) => {
     try {
         const userId = req.user.userId;
-        const expenseId = req.params.id;
+        const { inviteToken } = req.body;
+
+        if (!inviteToken) return res.status(400).json({ error: 'Invite code is required.' });
+
         const pool = await getPool();
+        const inviteResult = await pool.request()
+            .input('token', sql.NVarChar(50), inviteToken.trim().toUpperCase())
+            .query(`SELECT SharedSpaceID FROM dbo.SharedSpaceInvitations WHERE InvitationToken = @token`);
 
-        const result = await pool
-            .request()
-            .input('id', sql.BigInt, expenseId)
+        if (inviteResult.recordset.length === 0) return res.status(404).json({ error: 'Invalid code.' });
+
+        const spaceId = inviteResult.recordset[0].SharedSpaceID;
+
+        const existing = await pool.request()
+            .input('spaceId', sql.Int, spaceId)
             .input('userId', sql.UniqueIdentifier, userId)
-            .query(`DELETE FROM dbo.ExpenseTransactions WHERE ExpenseTransactionID = @id AND UserID = @userId`);
+            .query('SELECT 1 FROM dbo.SharedSpaceMembers WHERE SharedSpaceID = @spaceId AND UserID = @userId');
 
-        if (result.rowsAffected[0] === 0) return res.status(404).json({ error: 'Not found.' });
-        res.json({ message: 'Expense deleted.' });
+        if (existing.recordset.length > 0) return res.status(409).json({ error: 'Already a member.' });
+
+        await pool.request()
+            .input('spaceId', sql.Int, spaceId)
+            .input('userId', sql.UniqueIdentifier, userId)
+            .query(`
+                INSERT INTO dbo.SharedSpaceMembers (SharedSpaceID, UserID, MembershipStatus, JoinedAt)
+                VALUES (@spaceId, @userId, 'Active', SYSUTCDATETIME())
+            `);
+
+        res.json({ message: 'Joined space successfully!' });
     } catch (err) {
-        console.error('Delete expense error:', err);
-        res.status(500).json({ error: 'Failed to delete expense.' });
+        console.error('Join error:', err);
+        res.status(500).json({ error: 'Failed to join space.' });
+    }
+});
+
+// 5. GET CATEGORIES
+router.get('/categories', async (req, res) => {
+    try {
+        const spaceId = req.query.spaceId;
+        if (!spaceId) return res.status(400).json({ error: 'Space ID required.' });
+
+        const pool = await getPool();
+        const result = await pool.request()
+            .input('spaceId', sql.Int, spaceId)
+            .query(`
+                SELECT SharedExpenseCategoryID as ExpenseCategoryID, CategoryName 
+                FROM dbo.SharedExpenseCategories 
+                WHERE SharedSpaceID = @spaceId
+                ORDER BY CategoryName
+            `);
+        res.json({ categories: result.recordset });
+    } catch (err) {
+        res.status(500).json({ error: 'Failed to fetch categories.' });
+    }
+});
+
+// 6. ADD SHARED EXPENSE
+router.post('/:id/expense', async (req, res) => {
+    try {
+        const userId = req.user.userId;
+        const spaceId = req.params.id;
+        const { description, amount, categoryId, frequency } = req.body;
+
+        const pool = await getPool();
+        const memberCheck = await pool.request()
+            .input('spaceId', sql.Int, spaceId)
+            .input('userId', sql.UniqueIdentifier, userId)
+            .query(`SELECT MembershipID FROM dbo.SharedSpaceMembers WHERE SharedSpaceID = @spaceId AND UserID = @userId`);
+
+        if (memberCheck.recordset.length === 0) return res.status(403).json({ error: 'Not a member.' });
+        const membershipId = memberCheck.recordset[0].MembershipID;
+        const descText = frequency === 'One-Time' ? description : `${description} (${frequency})`;
+
+        await pool.request()
+            .input('spaceId', sql.Int, spaceId)
+            .input('catId', sql.Int, categoryId)
+            .input('memberId', sql.Int, membershipId)
+            .input('userId', sql.UniqueIdentifier, userId)
+            .input('desc', sql.NVarChar(200), descText)
+            .input('amount', sql.Decimal(18, 2), amount)
+            .query(`
+                INSERT INTO dbo.SharedExpenseTransactions 
+                (SharedSpaceID, SharedExpenseCategoryID, EnteredByMembershipID, EnteredByUserID, Description, Amount, ExpenseDate, TransactionStatus, CreatedAt, UpdatedAt)
+                VALUES (@spaceId, @catId, @memberId, @userId, @desc, @amount, SYSUTCDATETIME(), 'Active', SYSUTCDATETIME(), SYSUTCDATETIME())
+            `);
+
+        res.json({ message: 'Expense recorded.' });
+    } catch (err) {
+        res.status(500).json({ error: 'Failed to add expense.' });
+    }
+});
+
+// 7. CONTRIBUTE MONEY
+router.post('/:id/contribute', async (req, res) => {
+    try {
+        const userId = req.user.userId;
+        const spaceId = req.params.id;
+        const { amount } = req.body;
+
+        const pool = await getPool();
+        const memberCheck = await pool.request()
+            .input('spaceId', sql.Int, spaceId)
+            .input('userId', sql.UniqueIdentifier, userId)
+            .query(`SELECT MembershipID FROM dbo.SharedSpaceMembers WHERE SharedSpaceID = @spaceId AND UserID = @userId`);
+
+        if (memberCheck.recordset.length === 0) return res.status(403).json({ error: 'Not a member.' });
+        const membershipId = memberCheck.recordset[0].MembershipID;
+
+        await pool.request()
+            .input('spaceId', sql.Int, spaceId)
+            .input('memberId', sql.Int, membershipId)
+            .input('userId', sql.UniqueIdentifier, userId)
+            .input('amount', sql.Decimal(18, 2), amount)
+            .query(`
+                INSERT INTO dbo.SharedContributions (SharedSpaceID, MembershipID, Amount, ContributionDate, RecordedByUserID, CreatedAt)
+                VALUES (@spaceId, @memberId, @amount, SYSUTCDATETIME(), @userId, SYSUTCDATETIME())
+            `);
+
+        res.json({ message: 'Contribution recorded.' });
+    } catch (err) {
+        res.status(500).json({ error: 'Failed to contribute.' });
     }
 });
 

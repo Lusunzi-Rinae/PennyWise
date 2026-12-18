@@ -1,11 +1,12 @@
 /* =====================================================
    FILE: src/PennyWise.Web/src/pages/Dashboard.jsx
-   PURPOSE: Clean, punchy dashboard focused on the bottom
-            line numbers and quick actions.
+   PURPOSE: Dashboard with Month Navigation and Transfer Box.
    ===================================================== */
 
 import { useEffect, useState } from 'react';
 import { api } from '../api/client';
+import MonthSelector from '../components/MonthSelector';
+import { useToast } from '../components/Toast';
 
 export default function Dashboard() {
     const [data, setData] = useState(null);
@@ -13,40 +14,55 @@ export default function Dashboard() {
     const [selectedSpaceId, setSelectedSpaceId] = useState('');
     const [contribAmount, setContribAmount] = useState('');
 
-    const currentMonth = new Date().toISOString().slice(0, 7);
+    const [selectedMonth, setSelectedMonth] = useState(new Date().toISOString().slice(0, 7));
     const isShared = localStorage.getItem('current_env') !== 'personal';
+    const { addToast } = useToast();
 
-    function loadData() {
-        api.getDashboard(currentMonth).then(setData).catch(console.error);
+    // 1. Fetch dashboard data when month changes
+    useEffect(() => {
+        setData(null); // Show loading state when changing months
+        api.getDashboard(selectedMonth).then(setData).catch(console.error);
+    }, [selectedMonth, isShared]);
 
+    // 2. Fetch shared spaces ONLY ONCE when the page loads
+    useEffect(() => {
         if (!isShared) {
             api.getSharedSpaces().then(res => {
-                setMySpaces(res.spaces);
-                if (res.spaces.length > 0) setSelectedSpaceId(res.spaces[0].SharedSpaceID);
+                setMySpaces(res.spaces || []);
+                if (res.spaces && res.spaces.length > 0) setSelectedSpaceId(res.spaces[0].SharedSpaceID);
             }).catch(console.error);
         }
-    }
-
-    useEffect(() => { loadData(); }, [currentMonth, isShared]);
+    }, [isShared]);
 
     async function handleContribute(e) {
         e.preventDefault();
-        if (!selectedSpaceId) return alert("You don't belong to any shared spaces yet.");
+        if (!selectedSpaceId) return addToast("You don't belong to any shared spaces yet.", 'error');
         try {
             await api.contributeToSpace(selectedSpaceId, Number(contribAmount));
             setContribAmount('');
-            loadData();
-            alert("Contribution sent to shared space!");
-        } catch (err) { alert(err.message); }
+            addToast("Contribution sent to shared space!", 'success');
+
+            // Wait 1 second for the database to finish writing, then refresh
+            setTimeout(() => {
+                api.getDashboard(selectedMonth).then(setData);
+            }, 1000);
+
+        } catch (err) {
+            addToast(err.message, 'error');
+        }
     }
 
-    if (!data) return <p style={{ padding: 40 }}>Waking up server... This may take 30 seconds on the first load</p>;
+    if (!data) return <p style={{ padding: 40 }}>Loading dashboard...</p>;
 
     const isPositive = data.estimatedAvailableFunds >= 0;
 
     return (
         <div>
-            <h1 style={{ fontSize: 28, marginBottom: 24 }}>Dashboard</h1>
+            {/* HEADER WITH MONTH SELECTOR */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 24 }}>
+                <h1 style={{ fontSize: 28, margin: 0 }}>Dashboard</h1>
+                <MonthSelector selectedMonth={selectedMonth} onChange={setSelectedMonth} />
+            </div>
 
             {/* BIG HEADLINE NUMBER */}
             <div style={{ background: 'white', padding: 30, borderRadius: 12, marginBottom: 20, boxShadow: '0 2px 12px rgba(0,0,0,0.05)' }}>
@@ -59,9 +75,9 @@ export default function Dashboard() {
                 <p style={{ fontSize: 12, color: '#888', marginTop: 12, fontStyle: 'italic' }}>{data.disclaimer}</p>
             </div>
 
-            {/* TRANSFER TO SHARED SPACE (Only shows in Personal Mode) */}
-            {!isShared && mySpaces.length > 0 && (
-                <div style={{ background: 'white', padding: 24, borderRadius: 12, marginBottom: 20, boxShadow: '0 2px 12px rgba(0,0,0,0.05)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', border: '1px solid #bbf7d0' }}>
+            {/* TRANSFER TO SHARED SPACE */}
+            {!isShared && (
+                <div style={{ background: 'white', padding: 24, borderRadius: 12, marginBottom: 20, boxShadow: '0 2px 12px rgba(0,0,0,0.05)', border: '1px solid #bbf7d0', display: mySpaces.length > 0 ? 'flex' : 'none', alignItems: 'center', justifyContent: 'space-between' }}>
                     <div>
                         <h3 style={{ fontSize: 16, marginBottom: 4, color: '#16a34a' }}>Move Money to Shared Space</h3>
                         <p style={{ fontSize: 13, color: '#666' }}>Transfer funds from your personal account to a household pot.</p>

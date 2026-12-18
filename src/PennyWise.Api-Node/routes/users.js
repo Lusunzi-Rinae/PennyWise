@@ -1,5 +1,5 @@
-const bcrypt = require('bcrypt');
 const express = require('express');
+const bcrypt = require('bcrypt');
 const { sql, getPool } = require('../db');
 const requireAuth = require('../middleware/requireAuth');
 
@@ -9,291 +9,200 @@ router.use(requireAuth);
 // GET /api/users/profile
 router.get('/profile', async (req, res) => {
     try {
-        const userId = req.user.userId;
         const pool = await getPool();
         const result = await pool.request()
-            .input('userId', sql.UniqueIdentifier, userId)
+            .input('userId', sql.UniqueIdentifier, req.user.userId)
             .query(`
-        SELECT UserID, FullNames, EmailAddress, CreatedAt 
-        FROM dbo.Users 
-        WHERE UserID = @userId
-      `);
+                SELECT UserID, FullNames, EmailAddress, AccountStatus, CreatedAt,
+                       RecoveryEmail, RecoveryPhone, TwoFactorEnabled, DeletionRequestedAt
+                FROM dbo.Users
+                WHERE UserID = @userId
+            `);
 
-        if (result.recordset.length === 0) return res.status(404).json({ error: 'User not found.' });
+        if (result.recordset.length === 0) {
+            return res.status(404).json({ error: 'User not found.' });
+        }
         res.json({ user: result.recordset[0] });
     } catch (err) {
-        res.status(500).json({ error: 'Failed to fetch profile.' });
+        console.error('Get profile error:', err);
+        res.status(500).json({ error: 'Failed to load profile.' });
     }
 });
 
-// GET /api/users/categories (Custom categories only)
-router.get('/categories', async (req, res) => {
+// PUT /api/users/recovery-info
+router.put('/recovery-info', async (req, res) => {
     try {
-        const userId = req.user.userId;
+        const { recoveryEmail, recoveryPhone } = req.body;
         const pool = await getPool();
-        const result = await pool.request()
-            .input('userId', sql.UniqueIdentifier, userId)
-            .query(`
-        SELECT ExpenseCategoryID, CategoryName 
-        FROM dbo.ExpenseCategories 
-        WHERE UserID = @userId
-        ORDER BY CategoryName
-      `);
-        res.json({ categories: result.recordset });
-    } catch (err) {
-        res.status(500).json({ error: 'Failed to fetch custom categories.' });
-    }
-});
 
-// POST /api/users/categories
-router.post('/categories', async (req, res) => {
-    try {
-        const userId = req.user.userId;
-        const { categoryName } = req.body;
-
-        if (!categoryName) return res.status(400).json({ error: 'Category name is required.' });
-
-        const pool = await getPool();
         await pool.request()
-            .input('userId', sql.UniqueIdentifier, userId)
-            .input('name', sql.NVarChar(80), categoryName.trim())
+            .input('userId', sql.UniqueIdentifier, req.user.userId)
+            .input('recoveryEmail', sql.NVarChar(320), recoveryEmail || null)
+            .input('recoveryPhone', sql.NVarChar(30), recoveryPhone || null)
             .query(`
-        INSERT INTO dbo.ExpenseCategories (UserID, CategoryName, IsActive, CreatedAt)
-        VALUES (@userId, @name, 1, SYSUTCDATETIME())
-      `);
+                UPDATE dbo.Users
+                SET RecoveryEmail = @recoveryEmail,
+                    RecoveryPhone = @recoveryPhone,
+                    UpdatedAt = SYSUTCDATETIME()
+                WHERE UserID = @userId
+            `);
 
-        res.status(201).json({ message: 'Category created.' });
+        res.json({ message: 'Recovery info updated successfully.' });
     } catch (err) {
-        if (err.number === 2601 || err.number === 2627) {
-            return res.status(409).json({ error: 'You already have a category with this name.' });
-        }
-        res.status(500).json({ error: 'Failed to create category.' });
+        console.error('Update recovery info error:', err);
+        res.status(500).json({ error: 'Failed to update recovery info.' });
     }
 });
 
-// DELETE /api/users/categories/:id
-router.delete('/categories/:id', async (req, res) => {
-    try {
-        const userId = req.user.userId;
-        const categoryId = req.params.id;
-        const pool = await getPool();
-
-        const result = await pool.request()
-            .input('id', sql.Int, categoryId)
-            .input('userId', sql.UniqueIdentifier, userId)
-            .query('DELETE FROM dbo.ExpenseCategories WHERE ExpenseCategoryID = @id AND UserID = @userId');
-
-        if (result.rowsAffected[0] === 0) return res.status(404).json({ error: 'Category not found.' });
-        res.json({ message: 'Category deleted.' });
-    } catch (err) {
-        res.status(500).json({ error: 'Failed to delete category.' });
-    }
-});
-
-// PUT /api/users/password
+// PUT /api/users/password (existing — keep your working version)
 router.put('/password', async (req, res) => {
     try {
-        const userId = req.user.userId;
         const { currentPassword, newPassword } = req.body;
-
         if (!currentPassword || !newPassword) {
             return res.status(400).json({ error: 'Current and new passwords are required.' });
         }
-
-        if (newPassword.length < 8) {
-            return res.status(400).json({ error: 'New password must be at least 8 characters.' });
+        if (newPassword.length < 6) {
+            return res.status(400).json({ error: 'New password must be at least 6 characters.' });
         }
 
         const pool = await getPool();
+        const userRes = await pool.request()
+            .input('userId', sql.UniqueIdentifier, req.user.userId)
+            .query(`SELECT PasswordHash FROM dbo.Users WHERE UserID = @userId`);
 
-        // 1. Get the current password hash from the DB
-        const userResult = await pool.request()
-            .input('userId', sql.UniqueIdentifier, userId)
-            .query('SELECT PasswordHash FROM dbo.Users WHERE UserID = @userId');
-
-        if (userResult.recordset.length === 0) return res.status(404).json({ error: 'User not found.' });
-
-        const currentHash = userResult.recordset[0].PasswordHash;
-
-        // 2. Verify the current password
-        const isValid = await bcrypt.compare(currentPassword, currentHash);
-        if (!isValid) {
-            return res.status(401).json({ error: 'Incorrect current password.' });
+        if (userRes.recordset.length === 0) {
+            return res.status(404).json({ error: 'User not found.' });
         }
 
-        // 3. Hash the new password and save it
-        const newHash = await bcrypt.hash(newPassword, 12);
+        const valid = await bcrypt.compare(currentPassword, userRes.recordset[0].PasswordHash);
+        if (!valid) {
+            return res.status(400).json({ error: 'Current password is incorrect.' });
+        }
 
+        const newHash = await bcrypt.hash(newPassword, 10);
         await pool.request()
-            .input('userId', sql.UniqueIdentifier, userId)
-            .input('newHash', sql.NVarChar(255), newHash)
-            .query('UPDATE dbo.Users SET PasswordHash = @newHash WHERE UserID = @userId');
+            .input('userId', sql.UniqueIdentifier, req.user.userId)
+            .input('hash', sql.NVarChar(255), newHash)
+            .query(`UPDATE dbo.Users SET PasswordHash = @hash, UpdatedAt = SYSUTCDATETIME() WHERE UserID = @userId`);
 
         res.json({ message: 'Password updated successfully.' });
     } catch (err) {
         console.error('Change password error:', err);
-        res.status(500).json({ error: 'Failed to update password.' });
+        res.status(500).json({ error: 'Failed to change password.' });
     }
 });
 
-// PUT /api/users/email
-router.put('/email', async (req, res) => {
+// POST /api/users/2fa/verify-and-toggle
+// Verifies current password, then toggles TwoFactorEnabled on or off
+router.post('/2fa/toggle', async (req, res) => {
     try {
-        const userId = req.user.userId;
-        const { currentPassword, newEmail } = req.body;
-
-        if (!currentPassword || !newEmail) {
-            return res.status(400).json({ error: 'Current password and new email are required.' });
-        }
+        const { password } = req.body;
+        if (!password) return res.status(400).json({ error: 'Password is required.' });
 
         const pool = await getPool();
+        const userRes = await pool.request()
+            .input('userId', sql.UniqueIdentifier, req.user.userId)
+            .query(`SELECT PasswordHash, TwoFactorEnabled FROM dbo.Users WHERE UserID = @userId`);
 
-        // 1. Verify password
-        const userResult = await pool.request()
-            .input('userId', sql.UniqueIdentifier, userId)
-            .query('SELECT PasswordHash FROM dbo.Users WHERE UserID = @userId');
+        if (userRes.recordset.length === 0) return res.status(404).json({ error: 'User not found.' });
 
-        const isValid = await bcrypt.compare(currentPassword, userResult.recordset[0].PasswordHash);
-        if (!isValid) return res.status(401).json({ error: 'Incorrect password.' });
+        const user = userRes.recordset[0];
+        const valid = await bcrypt.compare(password, user.PasswordHash);
+        if (!valid) return res.status(400).json({ error: 'Incorrect password.' });
 
-        // 2. Check if new email is already taken
-        const emailNormalized = newEmail.trim().toLowerCase();
-        const existing = await pool.request()
-            .input('email', sql.NVarChar(320), emailNormalized)
-            .query('SELECT 1 FROM dbo.Users WHERE EmailNormalized = @email');
-
-        if (existing.recordset.length > 0) {
-            return res.status(409).json({ error: 'This email is already registered to another account.' });
-        }
-
-        // 3. Update Email
+        const newState = !user.TwoFactorEnabled;
         await pool.request()
-            .input('userId', sql.UniqueIdentifier, userId)
-            .input('email', sql.NVarChar(320), newEmail.trim())
-            .input('normalized', sql.NVarChar(320), emailNormalized)
+            .input('userId', sql.UniqueIdentifier, req.user.userId)
+            .input('enabled', sql.Bit, newState)
+            .query(`UPDATE dbo.Users SET TwoFactorEnabled = @enabled, UpdatedAt = SYSUTCDATETIME() WHERE UserID = @userId`);
+
+        // Log security event
+        await pool.request()
+            .input('userId', sql.UniqueIdentifier, req.user.userId)
+            .input('desc', sql.NVarChar(200), newState ? '2FA enabled' : '2FA disabled')
             .query(`
-        UPDATE dbo.Users 
-        SET EmailAddress = @email, EmailNormalized = @normalized 
-        WHERE UserID = @userId
-      `);
+                INSERT INTO dbo.SecurityEvents (UserID, EventType, Description, CreatedAt)
+                VALUES (@userId, '2FAChange', @desc, SYSUTCDATETIME())
+            `).catch(() => { /* ignore if schema differs */ });
 
-        res.json({ message: 'Email updated successfully.' });
+        res.json({
+            message: newState ? 'Two-Factor Authentication enabled.' : 'Two-Factor Authentication disabled.',
+            twoFactorEnabled: newState
+        });
     } catch (err) {
-        console.error('Change email error:', err);
-        res.status(500).json({ error: 'Failed to update email.' });
+        console.error('2FA toggle error:', err);
+        res.status(500).json({ error: 'Failed to update 2FA setting.' });
     }
-
-    /* =====================================================
-   FILE: src/PennyWise.Api-Node/routes/users.js
-   ADD THIS ROUTE AT THE BOTTOM
-   ===================================================== */
-
-    // PUT /api/users/onboarding
-    router.put('/onboarding', async (req, res) => {
-        try {
-            const userId = req.user.userId;
-            const { currency, paydayFrequency, dayOfMonth } = req.body;
-            const pool = await getPool();
-
-            // 1. Update Financial Profile (Currency)
-            await pool.request()
-                .input('userId', sql.UniqueIdentifier, userId)
-                .input('currency', sql.Char(3), currency || 'ZAR')
-                .query(`
-        UPDATE dbo.FinancialProfiles 
-        SET PreferredCurrency = @currency 
-        WHERE UserID = @userId
-      `);
-
-            // 2. Update Payday Settings
-            // Check if settings exist first
-            const check = await pool.request()
-                .input('userId', sql.UniqueIdentifier, userId)
-                .query('SELECT 1 FROM dbo.UserPaydaySettings WHERE UserID = @userId');
-
-            if (check.recordset.length > 0) {
-                await pool.request()
-                    .input('userId', sql.UniqueIdentifier, userId)
-                    .input('freq', sql.NVarChar(20), paydayFrequency || 'Monthly')
-                    .input('day', sql.TinyInt, dayOfMonth || null)
-                    .query(`
-          UPDATE dbo.UserPaydaySettings 
-          SET PaydayFrequency = @freq, DayOfMonth = @day 
-          WHERE UserID = @userId
-        `);
-            } else {
-                await pool.request()
-                    .input('userId', sql.UniqueIdentifier, userId)
-                    .input('freq', sql.NVarChar(20), paydayFrequency || 'Monthly')
-                    .input('day', sql.TinyInt, dayOfMonth || null)
-                    .query(`
-          INSERT INTO dbo.UserPaydaySettings (UserID, PaydayFrequency, DayOfMonth, CreatedAt, UpdatedAt)
-          VALUES (@userId, @freq, @day, SYSUTCDATETIME(), SYSUTCDATETIME())
-        `);
-            }
-
-            res.json({ message: 'Onboarding complete.' });
-        } catch (err) {
-            console.error('Onboarding error:', err);
-            res.status(500).json({ error: 'Failed to save onboarding data.' });
-        }
-    });
-
 });
 
-/* =====================================================
-   FILE: src/PennyWise.Api-Node/routes/users.js
-   ADD THIS ROUTE AT THE BOTTOM
-   ===================================================== */
+// POST /api/users/deactivate
+router.post('/deactivate', async (req, res) => {
+    try {
+        const pool = await getPool();
+        await pool.request()
+            .input('userId', sql.UniqueIdentifier, req.user.userId)
+            .query(`
+                UPDATE dbo.Users
+                SET AccountStatus = 'Deactivated', UpdatedAt = SYSUTCDATETIME()
+                WHERE UserID = @userId
+            `);
+        res.json({ message: 'Account deactivated.' });
+    } catch (err) {
+        console.error('Deactivate error:', err);
+        res.status(500).json({ error: 'Failed to deactivate account.' });
+    }
+});
 
-// PUT /api/users/onboarding
-router.put('/onboarding', async (req, res) => {
+// POST /api/users/delete-request
+router.post('/delete-request', async (req, res) => {
+    try {
+        const pool = await getPool();
+        await pool.request()
+            .input('userId', sql.UniqueIdentifier, req.user.userId)
+            .query(`
+                UPDATE dbo.Users
+                SET AccountStatus = 'PendingDeletion',
+                    DeletionRequestedAt = SYSUTCDATETIME(),
+                    UpdatedAt = SYSUTCDATETIME()
+                WHERE UserID = @userId
+            `);
+        res.json({ message: 'Account deletion requested.' });
+    } catch (err) {
+        console.error('Delete request error:', err);
+        res.status(500).json({ error: 'Failed to request account deletion.' });
+    }
+});
+
+// GET /api/users/export — Personal data export (Section 10 of handover)
+router.get('/export', async (req, res) => {
     try {
         const userId = req.user.userId;
-        const { currency, paydayFrequency, dayOfMonth } = req.body;
         const pool = await getPool();
 
-        // 1. Update Financial Profile (Currency)
-        await pool.request()
-            .input('userId', sql.UniqueIdentifier, userId)
-            .input('currency', sql.Char(3), currency || 'ZAR')
-            .query(`
-        UPDATE dbo.FinancialProfiles 
-        SET PreferredCurrency = @currency 
-        WHERE UserID = @userId
-      `);
+        const [userRes, incomeRes, expenseRes, budgetRes, savingsRes] = await Promise.all([
+            pool.request().input('userId', sql.UniqueIdentifier, userId)
+                .query(`SELECT FullNames, EmailAddress, AccountStatus, CreatedAt FROM dbo.Users WHERE UserID = @userId`),
+            pool.request().input('userId', sql.UniqueIdentifier, userId)
+                .query(`SELECT ir.* FROM dbo.IncomeRecords ir JOIN dbo.IncomeSources s ON s.IncomeSourceID = ir.IncomeSourceID WHERE s.UserID = @userId`),
+            pool.request().input('userId', sql.UniqueIdentifier, userId)
+                .query(`SELECT * FROM dbo.ExpenseTransactions WHERE UserID = @userId ORDER BY ExpenseDate DESC`),
+            pool.request().input('userId', sql.UniqueIdentifier, userId)
+                .query(`SELECT * FROM dbo.Budgets WHERE UserID = @userId`),
+            pool.request().input('userId', sql.UniqueIdentifier, userId)
+                .query(`SELECT * FROM dbo.SavingsGoals WHERE UserID = @userId`)
+        ]);
 
-        // 2. Check if Payday Settings exist
-        const check = await pool.request()
-            .input('userId', sql.UniqueIdentifier, userId)
-            .query('SELECT 1 FROM dbo.UserPaydaySettings WHERE UserID = @userId');
-
-        // 3. Insert or Update Payday Settings
-        if (check.recordset.length > 0) {
-            await pool.request()
-                .input('userId', sql.UniqueIdentifier, userId)
-                .input('freq', sql.NVarChar(20), paydayFrequency || 'Monthly')
-                .input('day', sql.TinyInt, dayOfMonth || null)
-                .query(`
-          UPDATE dbo.UserPaydaySettings 
-          SET PaydayFrequency = @freq, DayOfMonth = @day 
-          WHERE UserID = @userId
-        `);
-        } else {
-            await pool.request()
-                .input('userId', sql.UniqueIdentifier, userId)
-                .input('freq', sql.NVarChar(20), paydayFrequency || 'Monthly')
-                .input('day', sql.TinyInt, dayOfMonth || null)
-                .query(`
-          INSERT INTO dbo.UserPaydaySettings (UserID, PaydayFrequency, DayOfMonth, CreatedAt, UpdatedAt)
-          VALUES (@userId, @freq, @day, SYSUTCDATETIME(), SYSUTCDATETIME())
-        `);
-        }
-
-        res.json({ message: 'Onboarding complete.' });
+        res.json({
+            exportedAt: new Date().toISOString(),
+            account: userRes.recordset[0] || {},
+            incomeRecords: incomeRes.recordset,
+            expenseTransactions: expenseRes.recordset,
+            budgets: budgetRes.recordset,
+            savingsGoals: savingsRes.recordset
+        });
     } catch (err) {
-        console.error('Onboarding error:', err);
-        res.status(500).json({ error: 'Failed to save onboarding data.' });
+        console.error('Export error:', err);
+        res.status(500).json({ error: 'Failed to export personal data.' });
     }
 });
 

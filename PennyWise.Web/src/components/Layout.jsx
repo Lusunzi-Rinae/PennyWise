@@ -9,7 +9,7 @@ import { NavLink, useNavigate } from 'react-router-dom';
 import { setToken, api } from '../api/client';
 import {
     LayoutDashboard, Receipt, PieChart, Target, Banknote, LogOut,
-    UserCircle, Users, Wallet, ChevronDown, X, Lightbulb, Menu
+    UserCircle, Users, Wallet, ChevronDown, X, Lightbulb, Menu, FileText
 } from 'lucide-react';
 
 export default function Layout({ children }) {
@@ -38,7 +38,12 @@ export default function Layout({ children }) {
     // Fetch user data
     useEffect(() => {
         api.getProfile().then(res => setUser(res.user)).catch(console.error);
-        api.getSharedSpaces().then(res => setSpaces(res.spaces)).catch(console.error);
+        api.getSharedSpaces()
+            .then(res => setSpaces(res.spaces || []))
+            .catch(err => {
+                console.error("Layout spaces error:", err);
+                setSpaces([]);
+            });
     }, []);
 
     function handleLogout() {
@@ -46,7 +51,6 @@ export default function Layout({ children }) {
         navigate('/');
     }
 
-    // Close mobile menu on navigation click
     const handleNavClick = () => {
         if (isMobile) setIsMobileMenuOpen(false);
     };
@@ -73,7 +77,7 @@ export default function Layout({ children }) {
     return (
         <div style={{ display: 'flex', minHeight: '100vh', background: '#f4f6f8', position: 'relative' }}>
 
-            {/* MOBILE OVERLAY - Dark background when menu is open */}
+            {/* MOBILE OVERLAY */}
             {isMobileMenuOpen && isMobile && (
                 <div
                     onClick={() => setIsMobileMenuOpen(false)}
@@ -81,7 +85,7 @@ export default function Layout({ children }) {
                 />
             )}
 
-            {/* SIDEBAR - Slides in from left on mobile */}
+            {/* SIDEBAR */}
             <div style={{
                 width: '260px',
                 background: 'white',
@@ -120,6 +124,13 @@ export default function Layout({ children }) {
                     <NavLink to="/budgeting" onClick={handleNavClick} style={navStyle}><PieChart size={20} /> {isShared ? 'Shared Budgeting' : 'Budgeting'}</NavLink>
                     <NavLink to="/savings" onClick={handleNavClick} style={navStyle}><Target size={20} /> {isShared ? 'Shared Savings' : 'Savings Goals'}</NavLink>
                     {!isShared && <NavLink to="/income" onClick={handleNavClick} style={navStyle}><Banknote size={20} /> Income</NavLink>}
+
+                    {/* REPORTS - Available in both Personal and Shared environments */}
+                    <NavLink to="/report" onClick={handleNavClick} style={navStyle}>
+                        <FileText size={20} />
+                        <span>{isShared ? 'Shared Reports' : 'Reports'}</span>
+                    </NavLink>
+
                     {!isShared && (
                         <>
                             <div style={{ height: '1px', background: '#e5e7eb', margin: '16px 12px' }}></div>
@@ -148,7 +159,7 @@ export default function Layout({ children }) {
                                 <Menu size={24} color="#333" />
                             </button>
                         ) : (
-                            <div style={{ width: 24 }}></div> // Spacer for alignment on desktop
+                            <div style={{ width: 24 }}></div>
                         )}
                     </div>
 

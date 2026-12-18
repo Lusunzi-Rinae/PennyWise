@@ -1,12 +1,12 @@
 /* =====================================================
    FILE: src/PennyWise.Web/src/pages/SharedSpaces.jsx
-   PURPOSE: Create, Join, and Invite to Shared Spaces.
+   PURPOSE: UI for creating, joining, and inviting to spaces.
    ===================================================== */
 
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api/client';
-import { Users, Plus, Mail, X, LogIn } from 'lucide-react';
+import { Users, Mail, X, LogIn, Plus } from 'lucide-react';
 
 export default function SharedSpaces() {
     const navigate = useNavigate();
@@ -17,23 +17,20 @@ export default function SharedSpaces() {
     const [joinCode, setJoinCode] = useState('');
     const [loading, setLoading] = useState(true);
 
-    // Modal state
     const [inviteModal, setInviteModal] = useState({ open: false, spaceId: null, spaceName: '' });
     const [inviteEmail, setInviteEmail] = useState('');
     const [inviteStatus, setInviteStatus] = useState({ type: '', message: '' });
 
-    // This single useEffect handles both the bouncer and the data loading
     useEffect(() => {
-        // BOUNCER: If in shared mode, don't show this page
         if (isShared) {
             navigate('/dashboard');
             return;
         }
 
         api.getSharedSpaces().then(d => {
-            setSpaces(d.spaces);
+            setSpaces(d.spaces || []);
             setLoading(false);
-        }).catch(console.error);
+        }).catch(() => setLoading(false));
     }, [isShared, navigate]);
 
     async function handleCreate(e) {
@@ -41,8 +38,7 @@ export default function SharedSpaces() {
         try {
             await api.createSharedSpace(newSpace);
             setNewSpace('');
-            // Reload the list of spaces
-            api.getSharedSpaces().then(d => setSpaces(d.spaces));
+            window.location.reload();
         } catch (err) { alert(err.message); }
     }
 
@@ -52,8 +48,7 @@ export default function SharedSpaces() {
             const res = await api.joinSharedSpace(joinCode);
             alert(res.message);
             setJoinCode('');
-            // Reload the list of spaces
-            api.getSharedSpaces().then(d => setSpaces(d.spaces));
+            window.location.reload();
         } catch (err) { alert(err.message); }
     }
 
@@ -82,7 +77,6 @@ export default function SharedSpaces() {
             <h1 style={{ fontSize: 28, marginBottom: 24 }}>Shared Spaces</h1>
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20, marginBottom: 20 }}>
-                {/* CREATE SPACE */}
                 <div style={{ background: 'white', padding: 24, borderRadius: 12, boxShadow: '0 2px 12px rgba(0,0,0,0.05)' }}>
                     <h2 style={{ fontSize: 18, marginBottom: 8 }}>Create a Space</h2>
                     <p style={{ fontSize: 14, color: '#666', marginBottom: 16 }}>Start a new household.</p>
@@ -92,7 +86,6 @@ export default function SharedSpaces() {
                     </form>
                 </div>
 
-                {/* JOIN SPACE */}
                 <div style={{ background: 'white', padding: 24, borderRadius: 12, boxShadow: '0 2px 12px rgba(0,0,0,0.05)' }}>
                     <h2 style={{ fontSize: 18, marginBottom: 8 }}>Join a Space</h2>
                     <p style={{ fontSize: 14, color: '#666', marginBottom: 16 }}>Have an invite code? Enter it here.</p>
@@ -124,7 +117,6 @@ export default function SharedSpaces() {
                 ))}
             </div>
 
-            {/* INVITE MODAL */}
             {inviteModal.open && (
                 <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
                     <div style={{ background: 'white', padding: 30, borderRadius: 16, width: '100%', maxWidth: 400, position: 'relative' }}>

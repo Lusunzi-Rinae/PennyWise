@@ -1,34 +1,38 @@
 /* =====================================================
    FILE: src/PennyWise.Web/src/pages/Insights.jsx
-   PURPOSE: Dedicated page for Smart Insights, Trends, 
-            and Spending Breakdowns (Chart first).
+   PURPOSE: Dedicated page for Insights with Month Navigation.
    ===================================================== */
 
 import { useEffect, useState } from 'react';
 import { api } from '../api/client';
 import { Sparkles, ArrowRight } from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend } from 'recharts';
+import MonthSelector from '../components/MonthSelector';
 
 const COLORS = ['#0088FE', '#00C49F', '#FFBB28', '#FF8042', '#A569BD', '#F45B69', '#5D576B'];
 
 export default function Insights() {
     const [data, setData] = useState(null);
-    const currentMonth = new Date().toISOString().slice(0, 7);
+    const [selectedMonth, setSelectedMonth] = useState(new Date().toISOString().slice(0, 7));
     const isShared = localStorage.getItem('current_env') !== 'personal';
 
     useEffect(() => {
-        api.getDashboard(currentMonth).then(setData).catch(console.error);
-    }, [currentMonth, isShared]);
+        api.getDashboard(selectedMonth).then(setData).catch(console.error);
+    }, [selectedMonth, isShared]);
 
     if (!data) return <p style={{ padding: 40 }}>Loading insights...</p>;
 
     return (
         <div>
-            <h1 style={{ fontSize: 28, marginBottom: 24 }}>
-                {isShared ? 'Shared Insights' : 'Financial Insights'}
-            </h1>
+            {/* HEADER WITH MONTH SELECTOR */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 24 }}>
+                <h1 style={{ fontSize: 28, margin: 0 }}>
+                    {isShared ? 'Shared Insights' : 'Financial Insights'}
+                </h1>
+                <MonthSelector selectedMonth={selectedMonth} onChange={setSelectedMonth} />
+            </div>
 
-            {/* 1. PIE CHART (Moved to top!) */}
+            {/* 1. PIE CHART */}
             {data.recentTransactions && data.recentTransactions.length > 0 && (
                 <div style={{ background: 'white', padding: 24, borderRadius: 12, marginBottom: 20, boxShadow: '0 2px 12px rgba(0,0,0,0.05)' }}>
                     <h2 style={{ fontSize: 18, marginBottom: 16 }}>Spending Breakdown</h2>
